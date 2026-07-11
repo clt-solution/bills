@@ -1,0 +1,185 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CUSTOMER
+  AGENT
+  ADMIN
+}
+
+enum BillingType {
+  PREPAID
+  POSTPAID
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  SUSPENDED
+  CANCELLED
+}
+
+enum InvoiceStatus {
+  UNPAID
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  GCASH
+  BANK_TRANSFER
+  OTHER
+}
+
+enum NotificationType {
+  DUE_SOON
+  OVERDUE
+  LATE_FEE
+  LOW_BALANCE
+}
+
+enum NotificationChannel {
+  SMS
+  EMAIL
+}
+
+model User {
+  id            String   @id @default(cuid())
+  name          String
+  email         String   @unique
+  phone         String?
+  address       String?
+  passwordHash  String
+  role          Role     @default(CUSTOMER)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Customer-side relations
+  subscriptions Subscription[] @relation("CustomerSubscriptions")
+  wallet        Wallet?
+
+  // Agent-side relations: payments this user recorded as an agent
+  recordedPayments Payment[] @relation("AgentRecordedPayments")
+
+  notificationLogs NotificationLog[]
+
+  @@map("users")
+}
+
+model Plan {
+  id          String      @id @default(cuid())
+  name        String
+  description String?
+  price       Decimal     @db.Decimal(10, 2)
+  billingType BillingType
+  dataLimitGb Int? // null = unlimited
+  speedMbps   Int?
+  isActive    Boolean     @default(true)
+  createdAt   DateTime    @default(now())
+
+  subscriptions Subscription[]
+
+  @@map("plans")
+}
+
+model Subscription {
+  id           String             @id @default(cuid())
+  customer     User               @relation("CustomerSubscriptions", fields: [customerId], references: [id])
+  customerId   String
+  plan         Plan               @relation(fields: [planId], references: [id])
+  planId       String
+  status       SubscriptionStatus @default(ACTIVE)
+  startDate    DateTime           @default(now())
+  nextDueDate  DateTime? // only relevant for postpaid
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  invoices Invoice[]
+
+  @@index([customerId])
+  @@map("subscriptions")
+}
+
+model Invoice {
+  id             String        @id @default(cuid())
+  subscription   Subscription  @relation(fields: [subscriptionId], references: [id])
+  subscriptionId String
+  periodStart    DateTime
+  periodEnd      DateTime
+  amount         Decimal       @db.Decimal(10, 2)
+  dueDate        DateTime
+  status         InvoiceStatus @default(UNPAID)
+  lateFeeApplied Boolean       @default(false)
+  createdAt      DateTime      @default(now())
+
+  payments Payment[]
+
+  @@index([subscriptionId])
+  @@map("invoices")
+}
+
+model Wallet {
+  id                  String   @id @default(cuid())
+  user                User     @relation(fields: [userId], references: [id])
+  userId              String   @unique
+  balance             Decimal  @default(0) @db.Decimal(10, 2)
+  lowBalanceThreshold Decimal  @default(50) @db.Decimal(10, 2)
+  updatedAt           DateTime @updatedAt
+
+  topups Topup[]
+
+  @@map("wallets")
+}
+
+model Topup {
+  id        String        @id @default(cuid())
+  wallet    Wallet        @relation(fields: [walletId], references: [id])
+  walletId  String
+  amount    Decimal       @db.Decimal(10, 2)
+  method    PaymentMethod @default(CASH)
+  recordedByAgentId String?
+  createdAt DateTime      @default(now())
+
+  @@index([walletId])
+  @@map("topups")
+}
+
+// Manual/offline payments recorded against a postpaid invoice
+model Payment {
+  id         String        @id @default(cuid())
+  invoice    Invoice       @relation(fields: [invoiceId], references: [id])
+  invoiceId  String
+  amount     Decimal       @db.Decimal(10, 2)
+  method     PaymentMethod @default(CASH)
+  notes      String?
+  agent      User?         @relation("AgentRecordedPayments", fields: [agentId], references: [id])
+  agentId    String?
+  paidAt     DateTime      @default(now())
+
+  @@index([invoiceId])
+  @@map("payments")
+}
+
+// Tracks every reminder sent so the daily cron never double-sends
+// the same alert for the same invoice/wallet.
+model NotificationLog {
+  id          String              @id @default(cuid())
+  user        User                @relation(fields: [userId], references: [id])
+  userId      String
+  type        NotificationType
+  channel     NotificationChannel
+  referenceId String // invoiceId or walletId, depending on type
+  sentAt      DateTime            @default(now())
+  success     Boolean             @default(true)
+  errorMessage String?
+
+  @@index([userId, type, referenceId])
+  @@map("notification_logs")
+}
